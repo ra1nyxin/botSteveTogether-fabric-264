@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'rainyxin'
-version = '0.1.3'
+version = '0.1.4'
 base { archivesName = 'botstevetogether-fabric-26.4' }
 
 dependencies {
@@ -60,3 +60,10 @@ tasks.register('checkSpawnCommand', JavaExec) {
     mainClass = 'rainyxin.botstevetogether.SpawnCommandCheck'
 }
 tasks.named('check') { dependsOn 'checkSpawnCommand' }
+
+tasks.register('checkTeleportRules', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rainyxin.botstevetogether.entity.TeleportRulesCheck'
+}
+tasks.named('check') { dependsOn 'checkTeleportRules' }

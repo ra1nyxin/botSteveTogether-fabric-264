@@ -11,11 +11,20 @@ public final class SpawnCommandCheck {
     public static void main(String[] args) throws Exception {
         var method = BotCommands.class.getDeclaredMethod("spawnRole", String.class, BotSteve.Role.class);
         method.setAccessible(true);
+        boolean rejectedRawBrigadier = false;
+        try {
+            net.minecraft.commands.arguments.SerializableArgument.castOrThrow(
+                    com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 256));
+        } catch (UnsupportedOperationException expected) { rejectedRawBrigadier = true; }
+        check(rejectedRawBrigadier);
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
         var spawn = Commands.literal("spawn");
         for (var role : BotSteve.Role.values()) {
             String name = role.name().toLowerCase(java.util.Locale.ROOT);
-            spawn.then((LiteralArgumentBuilder<CommandSourceStack>) method.invoke(null, name, role));
+            var node = (LiteralArgumentBuilder<CommandSourceStack>) method.invoke(null, name, role);
+            var argument = (com.mojang.brigadier.tree.ArgumentCommandNode<?, ?>) node.build().getChild("count");
+            net.minecraft.commands.arguments.SerializableArgument.castOrThrow(argument.getType());
+            spawn.then(node);
         }
         dispatcher.register(Commands.literal("botsteve").then(spawn));
         check(valid(dispatcher, "botsteve spawn worker"));

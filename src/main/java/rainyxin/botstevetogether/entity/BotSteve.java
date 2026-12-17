@@ -68,7 +68,7 @@ public final class BotSteve extends PathfinderMob {
         return createMobAttributes().add(Attributes.MAX_HEALTH, 20.0)
                 .add(Attributes.MOVEMENT_SPEED, 0.25)
                 .add(Attributes.ATTACK_DAMAGE, 2.0)
-                .add(Attributes.FOLLOW_RANGE, 32.0);
+                .add(Attributes.FOLLOW_RANGE, 48.0);
     }
 
     public void initialize(UUID ownerId, Role role) {
@@ -82,7 +82,6 @@ public final class BotSteve extends PathfinderMob {
 
     @Override protected void registerGoals() {
         goalSelector.addGoal(0, new FloatGoal(this));
-        goalSelector.addGoal(1, new FollowOwnerGoal());
         goalSelector.addGoal(2, new TacticalMeleeGoal());
         goalSelector.addGoal(3, new FeedAnimalsGoal());
         goalSelector.addGoal(4, new RoutineGoal());
@@ -106,6 +105,8 @@ public final class BotSteve extends PathfinderMob {
             discard();
             return;
         }
+        if (level() instanceof ServerLevel serverLevel && tickCount % 10 == 0
+                && teleportNearOwner(serverLevel)) return;
         if (level() instanceof ServerLevel serverLevel && tickCount % 20 == 0)
             serverLevel.getChunkSource().addTicketWithRadius(BotSteveTogether.BOT_TICKET, chunkPosition(), 2);
         if (!isSprinting()) setSprinting(true);
@@ -136,7 +137,47 @@ public final class BotSteve extends PathfinderMob {
 
     private boolean nearOwner() {
         Player player = owner();
-        return player != null && distanceToSqr(player) < 70.0 * 70.0;
+        return player != null && distanceToSqr(player) < 90.0 * 90.0;
+    }
+
+    private boolean teleportNearOwner(ServerLevel currentLevel) {
+        if (ownerId == null) return false;
+        var player = currentLevel.getServer().getPlayerList().getPlayer(ownerId);
+        if (player == null || !player.isAlive() || player.isSpectator()) return false;
+        ServerLevel destination = player.level();
+        boolean sameDimension = destination == currentLevel;
+        if (!TeleportRules.needsReturn(sameDimension, sameDimension ? distanceToSqr(player) : 0)) return false;
+
+        BlockPos origin = player.blockPosition();
+        int[] heights = {0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6};
+        for (int radius = 2; radius <= 8; radius++) {
+            for (int x = -radius; x <= radius; x++) for (int z = -radius; z <= radius; z++) {
+                if (Math.max(Math.abs(x), Math.abs(z)) != radius) continue;
+                for (int dy : heights) {
+                    BlockPos pos = origin.offset(x, dy, z);
+                    if (!destination.hasChunkAt(pos) || !destination.isInWorldBounds(pos)
+                            || !destination.isInWorldBounds(pos.below()) || !destination.isInWorldBounds(pos.above())
+                            || !destination.getWorldBorder().isWithinBounds(pos)) continue;
+                    BlockState floor = destination.getBlockState(pos.below());
+                    BlockState feet = destination.getBlockState(pos);
+                    BlockState head = destination.getBlockState(pos.above());
+                    var feetFluid = destination.getFluidState(pos);
+                    var headFluid = destination.getFluidState(pos.above());
+                    boolean inWater = feetFluid.is(net.minecraft.tags.FluidTags.WATER);
+                    if ((!floor.isSolidRender() && !inWater) || floor.is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
+                            || floor.is(net.minecraft.world.level.block.Blocks.CACTUS)
+                            || feet.is(BlockTags.FIRE) || head.is(BlockTags.FIRE)
+                            || (!feetFluid.isEmpty() && !inWater)
+                            || (!headFluid.isEmpty() && !headFluid.is(net.minecraft.tags.FluidTags.WATER))) continue;
+                    double xPos = pos.getX() + 0.5, yPos = pos.getY(), zPos = pos.getZ() + 0.5;
+                    var box = getBoundingBox().move(xPos - getX(), yPos - getY(), zPos - getZ());
+                    if (!destination.getWorldBorder().isWithinBounds(box) || !destination.noCollision(this, box)) continue;
+                    getNavigation().stop();
+                    if (teleportTo(destination, xPos, yPos, zPos, java.util.Set.of(), getYRot(), getXRot(), false)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private final class BalancedTargetGoal extends Goal {
@@ -145,14 +186,14 @@ public final class BotSteve extends PathfinderMob {
         BalancedTargetGoal() { setFlags(EnumSet.of(Flag.TARGET)); }
         private boolean valid(LivingEntity enemy, Player player) {
             return enemy != null && enemy.isAlive() && enemy instanceof Enemy && canAttack(enemy)
-                    && enemy.distanceToSqr(player) < 80.0 * 80.0;
+                    && enemy.distanceToSqr(player) < 100.0 * 100.0;
         }
         private LivingEntity selectTarget() {
             Player player = owner();
             if (role != Role.DEFENSE || player == null || !player.isAlive()) return null;
-            var enemies = level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(32),
+            var enemies = level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(48),
                     enemy -> valid(enemy, player) && (enemy == getTarget() || getSensing().hasLineOfSight(enemy)));
-            var guards = level().getEntitiesOfClass(BotSteve.class, player.getBoundingBox().inflate(100),
+            var guards = level().getEntitiesOfClass(BotSteve.class, player.getBoundingBox().inflate(120),
                     guard -> guard != BotSteve.this && guard.isAlive() && guard.role == Role.DEFENSE
                             && java.util.Objects.equals(guard.ownerId, ownerId));
             var loads = new java.util.IdentityHashMap<LivingEntity, Integer>();
@@ -203,7 +244,7 @@ public final class BotSteve extends PathfinderMob {
                 if (offset == null) return;
                 BlockPos step = BlockPos.containing(getX() + offset.x(), getY(), getZ() + offset.z());
                 if (!level().hasChunkAt(step) || !getNavigation().isStableDestination(step)
-                        || player.distanceToSqr(step.getX() + 0.5, step.getY(), step.getZ() + 0.5) > 75 * 75) continue;
+                        || player.distanceToSqr(step.getX() + 0.5, step.getY(), step.getZ() + 0.5) > 95 * 95) continue;
                 Path path = getNavigation().createPath(step, 0);
                 if (path != null && path.canReach() && path.getNodeCount() > 1) {
                     getNavigation().moveTo(path, 1.15);
@@ -277,6 +318,8 @@ public final class BotSteve extends PathfinderMob {
 
     @Override protected void readAdditionalSaveData(ValueInput input) {
         super.readAdditionalSaveData(input);
+        var followRange = getAttribute(Attributes.FOLLOW_RANGE);
+        if (followRange != null) followRange.setBaseValue(48.0);
         ContainerHelper.loadAllItems(input, inventory.getItems());
         generation = input.getLongOr("BotGeneration", 0L);
         try { ownerId = UUID.fromString(input.getStringOr("Owner", "")); }
@@ -443,7 +486,7 @@ public final class BotSteve extends PathfinderMob {
             scanCooldown = 20 + getRandom().nextInt(20);
             BlockPos center = blockPosition();
             var roots = new java.util.ArrayList<BlockPos>();
-            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -5, -16), center.offset(16, 5, 16))) {
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-20, -6, -20), center.offset(20, 6, 20))) {
                 if (level().hasChunkAt(pos) && TreeSafety.isWorkable(level().getBlockState(pos))
                         && WorkReservations.forLevel(level()).canClaim(java.util.List.of(pos), getUUID(), level().getGameTime()))
                     roots.add(pos.immutable());
@@ -475,7 +518,7 @@ public final class BotSteve extends PathfinderMob {
                     && level().getBlockState(target).equals(expected)
                     && (distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) <= 9.0
                             || (!getNavigation().isDone() && !getNavigation().isStuck()))
-                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
+                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 32 * 32;
         }
         private java.util.List<BlockPos> reserved = java.util.List.of();
         @Override public void start() {
@@ -568,7 +611,7 @@ public final class BotSteve extends PathfinderMob {
             scanCooldown = 20 + getRandom().nextInt(20);
             var candidates = new java.util.ArrayList<BlockPos>();
             BlockPos center = blockPosition();
-            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -5, -16), center.offset(16, 5, 16))) {
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-20, -6, -20), center.offset(20, 6, 20))) {
                 if (!level().hasChunkAt(pos)) continue;
                 BlockState state = level().getBlockState(pos);
                 if (state.is(BlockTags.ORES) && !TreeSafety.isProtected(state) && state.getDestroySpeed(level(), pos) >= 0
@@ -594,7 +637,7 @@ public final class BotSteve extends PathfinderMob {
                     && level().getBlockState(target).equals(expected) && pickaxeFor(expected) != -1
                     && (distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) <= 9.0
                             || (!getNavigation().isDone() && !getNavigation().isStuck()))
-                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
+                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 32 * 32;
         }
         private java.util.List<BlockPos> reserved = java.util.List.of();
         @Override public void start() {
@@ -638,14 +681,19 @@ public final class BotSteve extends PathfinderMob {
         private Path path;
         private int scanCooldown;
         private int recalcCooldown;
+        private int searchOffset;
         FeedAnimalsGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
         @Override public boolean canUse() {
             if (role != Role.ANIMAL || inventory.isEmpty() || --scanCooldown > 0) return false;
             scanCooldown = 20;
-            var candidates = level().getEntitiesOfClass(Animal.class, getBoundingBox().inflate(16),
+            var candidates = level().getEntitiesOfClass(Animal.class, getBoundingBox().inflate(24),
                     candidate -> candidate.isAlive() && canFeed(candidate) && foodSlot(candidate) >= 0);
             candidates.sort(java.util.Comparator.comparingDouble(BotSteve.this::distanceToSqr));
-            for (Animal candidate : candidates.subList(0, Math.min(8, candidates.size()))) {
+            int size = candidates.size(), limit = Math.min(8, size);
+            int start = size == 0 ? 0 : Math.floorMod(searchOffset, size);
+            searchOffset = size == 0 ? 0 : (start + limit) % size;
+            for (int i = 0; i < limit; i++) {
+                Animal candidate = candidates.get((start + i) % size);
                 Path next = getNavigation().createPath(candidate, 1);
                 if (next != null && next.canReach()) { animal = candidate; path = next; return true; }
             }
@@ -653,7 +701,7 @@ public final class BotSteve extends PathfinderMob {
         }
         @Override public boolean canContinueToUse() {
             return role == Role.ANIMAL && animal != null && animal.isAlive() && canFeed(animal)
-                    && foodSlot(animal) >= 0 && distanceToSqr(animal) < 24 * 24 && !getNavigation().isStuck();
+                    && foodSlot(animal) >= 0 && distanceToSqr(animal) < 40 * 40 && !getNavigation().isStuck();
         }
         @Override public void start() { getNavigation().moveTo(path, 1.0); recalcCooldown = 20; }
         @Override public void tick() {
@@ -683,7 +731,7 @@ public final class BotSteve extends PathfinderMob {
     }
     private boolean hasNearbyLargeChest() {
         BlockPos center = blockPosition();
-        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -6, -16), center.offset(16, 6, 16))) {
             if (!level().hasChunkAt(pos)) continue;
             BlockState state = level().getBlockState(pos);
             if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) return true;
@@ -767,7 +815,7 @@ public final class BotSteve extends PathfinderMob {
             scanCooldown = 30;
             var positions = new java.util.ArrayList<BlockPos>();
             BlockPos center = blockPosition();
-            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -6, -16), center.offset(16, 6, 16))) {
                 if (!level().hasChunkAt(pos)) continue;
                 BlockState state = level().getBlockState(pos);
                 if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) == ChestType.LEFT)
@@ -788,7 +836,7 @@ public final class BotSteve extends PathfinderMob {
         }
         @Override public boolean canContinueToUse() {
             return target != null && doubleChest(target) != null && !getNavigation().isStuck()
-                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
+                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 32 * 32;
         }
         @Override public void start() { getNavigation().moveTo(path, 1.0); }
         @Override public void tick() {
@@ -810,15 +858,20 @@ public final class BotSteve extends PathfinderMob {
         private Path path;
         private int scanCooldown;
         private int recalcCooldown;
+        private int searchOffset;
         CollectItemsGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
         @Override public boolean canUse() {
             if (--scanCooldown > 0) return false;
             scanCooldown = 12;
-            var candidates = level().getEntitiesOfClass(ItemEntity.class, getBoundingBox().inflate(16),
+            var candidates = level().getEntitiesOfClass(ItemEntity.class, getBoundingBox().inflate(24),
                     candidate -> candidate.isAlive() && !candidate.hasPickUpDelay()
                             && inventory.canAddItem(candidate.getItem()));
             candidates.sort(java.util.Comparator.comparingDouble(BotSteve.this::distanceToSqr));
-            for (ItemEntity candidate : candidates.subList(0, Math.min(8, candidates.size()))) {
+            int size = candidates.size(), limit = Math.min(8, size);
+            int start = size == 0 ? 0 : Math.floorMod(searchOffset, size);
+            searchOffset = size == 0 ? 0 : (start + limit) % size;
+            for (int i = 0; i < limit; i++) {
+                ItemEntity candidate = candidates.get((start + i) % size);
                 Path candidatePath = getNavigation().createPath(candidate, 1);
                 if (candidatePath != null && candidatePath.canReach()) {
                     item = candidate;
@@ -830,7 +883,7 @@ public final class BotSteve extends PathfinderMob {
         }
         @Override public boolean canContinueToUse() {
             return item != null && item.isAlive() && !item.hasPickUpDelay()
-                    && inventory.canAddItem(item.getItem()) && distanceToSqr(item) < 24 * 24
+                    && inventory.canAddItem(item.getItem()) && distanceToSqr(item) < 40 * 40
                     && !getNavigation().isStuck();
         }
         @Override public void start() { getNavigation().moveTo(path, 1.0); recalcCooldown = 20; }
@@ -848,26 +901,5 @@ public final class BotSteve extends PathfinderMob {
             }
         }
         @Override public void stop() { getNavigation().stop(); item = null; path = null; }
-    }
-    private final class FollowOwnerGoal extends Goal {
-        private int cooldown;
-        FollowOwnerGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
-        @Override public boolean canUse() {
-            Player player = owner();
-            return player != null && player.isAlive() && distanceToSqr(player) > 80.0 * 80.0;
-        }
-        @Override public boolean canContinueToUse() {
-            Player player = owner();
-            return player != null && player.isAlive() && distanceToSqr(player) > 64.0 * 64.0;
-        }
-        @Override public void tick() {
-            Player player = owner();
-            if (player != null && --cooldown <= 0) {
-                cooldown = 20;
-                getNavigation().moveTo(player, 1.25);
-            }
-        }
-        @Override public void start() { setSprinting(true); }
-        @Override public void stop() { getNavigation().stop(); cooldown = 0; }
     }
 }

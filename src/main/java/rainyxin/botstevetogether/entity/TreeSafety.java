@@ -51,8 +51,8 @@ final class TreeSafety {
         pending.add(start.immutable());
         while (!pending.isEmpty() && seen.size() < MAX_LOGS) {
             BlockPos pos = pending.removeFirst();
-            if (seen.contains(pos) || Math.abs(pos.getX() - start.getX()) > 12
-                    || Math.abs(pos.getZ() - start.getZ()) > 12 || Math.abs(pos.getY() - start.getY()) > 32
+            if (seen.contains(pos) || Math.abs(pos.getX() - start.getX()) > 16
+                    || Math.abs(pos.getZ() - start.getZ()) > 16 || Math.abs(pos.getY() - start.getY()) > 40
                     || blocks.apply(pos) != Kind.LOG) continue;
             seen.add(pos);
             for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {

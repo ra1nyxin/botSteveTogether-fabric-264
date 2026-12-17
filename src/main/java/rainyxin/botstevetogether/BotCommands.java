@@ -9,7 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntitySpawnReason;
 import rainyxin.botstevetogether.entity.BotSteve;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
+import net.minecraft.commands.arguments.IntegerArgument;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.minecraft.core.BlockPos;
 
@@ -25,8 +25,8 @@ public final class BotCommands {
     }
     private static LiteralArgumentBuilder<CommandSourceStack> spawnRole(String name, BotSteve.Role role) {
         return Commands.literal(name).executes(c -> spawn(c.getSource(), role, 1))
-                .then(Commands.argument("count", IntegerArgumentType.integer(1, 256))
-                        .executes(c -> spawn(c.getSource(), role, IntegerArgumentType.getInteger(c, "count"))));
+                .then(Commands.argument("count", IntegerArgument.integer(1, 256))
+                        .executes(c -> spawn(c.getSource(), role, IntegerArgument.getInteger(c, "count"))));
     }
     private static int deleteAll(CommandSourceStack source) {
         BotGeneration.get(source.getServer()).advance();
