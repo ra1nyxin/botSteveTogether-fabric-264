@@ -16,7 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 /** Conservatively identifies a bounded connected group of logs with natural foliage. */
 final class TreeSafety {
     private static final int MAX_LOGS = 256;
-    enum Kind { LOG, NATURAL_LEAF, LEAF, GRASS, AIR, OTHER, UNLOADED }
+    enum Kind { LOG, NATURAL_LEAF, LEAF, GRASS, DIRT, AIR, OTHER, UNLOADED }
     private TreeSafety() {}
 
     static List<BlockPos> inspect(Level level, BlockPos start) {
@@ -30,6 +30,7 @@ final class TreeSafety {
         if (state.is(BlockTags.LEAVES)) return !state.hasProperty(LeavesBlock.PERSISTENT)
                 || !state.getValue(LeavesBlock.PERSISTENT) ? Kind.NATURAL_LEAF : Kind.LEAF;
         if (state.is(Blocks.GRASS_BLOCK)) return Kind.GRASS;
+        if (state.is(BlockTags.DIRT)) return Kind.DIRT;
         return state.isAir() ? Kind.AIR : Kind.OTHER;
     }
 
@@ -46,7 +47,7 @@ final class TreeSafety {
                     || Math.abs(pos.getZ() - start.getZ()) > 12 || Math.abs(pos.getY() - start.getY()) > 32)
                 return List.of();
             Kind ground = blocks.apply(pos.below());
-            if (ground != Kind.LOG && ground != Kind.AIR && ground != Kind.GRASS
+            if (ground != Kind.LOG && ground != Kind.AIR && ground != Kind.GRASS && ground != Kind.DIRT
                     && ground != Kind.LEAF && ground != Kind.NATURAL_LEAF) return List.of();
             for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
                 if (x == 0 && y == 0 && z == 0) continue;
@@ -62,7 +63,7 @@ final class TreeSafety {
         for (BlockPos pos : seen) {
             if (pos.getY() != lowest) continue;
             Kind ground = blocks.apply(pos.below());
-            if (ground != Kind.AIR && ground != Kind.GRASS) return List.of();
+            if (ground != Kind.AIR && ground != Kind.GRASS && ground != Kind.DIRT) return List.of();
         }
         return new ArrayList<>(seen);
     }

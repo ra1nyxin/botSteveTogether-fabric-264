@@ -14,6 +14,8 @@ public final class TreeSafetyCheck {
         blocks.put(root.below(), GRASS);
         java.util.function.Function<BlockPos, TreeSafety.Kind> query = p -> blocks.getOrDefault(p, AIR);
         check(TreeSafety.inspect(query, root).size() == 2);
+        blocks.put(root.below(), DIRT);
+        check(TreeSafety.inspect(query, root).size() == 2);
         blocks.put(root.below(), OTHER);
         check(TreeSafety.inspect(query, root).isEmpty());
         blocks.put(root.below(), AIR);

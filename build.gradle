@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'rainyxin'
-version = '0.1.0'
+version = '0.1.1'
 base { archivesName = 'botstevetogether-fabric-26.4' }
 
 dependencies {
@@ -39,3 +39,10 @@ tasks.register('checkTreeSafety', JavaExec) {
     mainClass = 'rainyxin.botstevetogether.entity.TreeSafetyCheck'
 }
 tasks.named('check') { dependsOn 'checkTreeSafety' }
+
+tasks.register('checkCombatFootwork', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rainyxin.botstevetogether.entity.CombatFootworkCheck'
+}
+tasks.named('check') { dependsOn 'checkCombatFootwork' }

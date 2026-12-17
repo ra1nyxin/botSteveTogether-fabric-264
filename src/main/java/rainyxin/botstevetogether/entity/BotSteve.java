@@ -84,15 +84,12 @@ public final class BotSteve extends PathfinderMob {
     @Override protected void registerGoals() {
         goalSelector.addGoal(0, new FloatGoal(this));
         goalSelector.addGoal(1, new FollowOwnerGoal());
-        goalSelector.addGoal(2, new MeleeAttackGoal(this, 1.1, true) {
-            @Override public boolean canUse() { return role == Role.DEFENSE && super.canUse(); }
-            @Override public boolean canContinueToUse() { return role == Role.DEFENSE && super.canContinueToUse(); }
-        });
+        goalSelector.addGoal(2, new TacticalMeleeGoal());
         goalSelector.addGoal(3, new FeedAnimalsGoal());
         goalSelector.addGoal(4, new RoutineGoal());
-        goalSelector.addGoal(8, new RandomStrollGoal(this, 0.8) {
-            @Override public boolean canUse() { return role == Role.DEFENSE && nearOwner() && super.canUse(); }
-            @Override public boolean canContinueToUse() { return role == Role.DEFENSE && nearOwner() && super.canContinueToUse(); }
+        goalSelector.addGoal(8, new RandomStrollGoal(this, 0.95, 40) {
+            @Override public boolean canUse() { return nearOwner() && super.canUse(); }
+            @Override public boolean canContinueToUse() { return nearOwner() && super.canContinueToUse(); }
         });
         targetSelector.addGoal(1, new NearestAttackableTargetGoal<>(this, LivingEntity.class, 10, true, false,
                 (target, world) -> role == Role.DEFENSE && target instanceof Enemy
@@ -146,6 +143,40 @@ public final class BotSteve extends PathfinderMob {
         return player != null && distanceToSqr(player) < 70.0 * 70.0;
     }
 
+    /** Keep attacking with vanilla melee rules while looking for safe flanking steps. */
+    private final class TacticalMeleeGoal extends MeleeAttackGoal {
+        private int direction = 1;
+        private int repositionCooldown;
+
+        TacticalMeleeGoal() { super(BotSteve.this, 1.2, true); }
+        @Override public boolean canUse() { return role == Role.DEFENSE && super.canUse(); }
+        @Override public boolean canContinueToUse() { return role == Role.DEFENSE && super.canContinueToUse(); }
+        @Override public void start() { super.start(); direction = getRandom().nextBoolean() ? 1 : -1; repositionCooldown = 0; }
+        @Override public void tick() {
+            super.tick();
+            LivingEntity enemy = getTarget();
+            Player player = owner();
+            if (enemy == null || player == null || --repositionCooldown > 0) return;
+            repositionCooldown = 8;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                int side = attempt == 0 ? direction : -direction;
+                var offset = CombatFootwork.choose(getX() - enemy.getX(), getZ() - enemy.getZ(),
+                        side, getTicksUntilNextAttack());
+                if (offset == null) return;
+                BlockPos step = BlockPos.containing(getX() + offset.x(), getY(), getZ() + offset.z());
+                if (!level().hasChunkAt(step) || !getNavigation().isStableDestination(step)
+                        || player.distanceToSqr(step.getX() + 0.5, step.getY(), step.getZ() + 0.5) > 75 * 75) continue;
+                Path path = getNavigation().createPath(step, 0);
+                if (path != null && path.canReach() && path.getNodeCount() > 1) {
+                    getNavigation().moveTo(path, 1.15);
+                    direction = side;
+                    return;
+                }
+            }
+            direction = -direction;
+        }
+    }
+
     /** Chooses reachable routine work by route length; combat and owner recovery preempt it. */
     private final class RoutineGoal extends Goal {
         private final CollectItemsGoal collect = new CollectItemsGoal();
@@ -154,9 +185,9 @@ public final class BotSteve extends PathfinderMob {
         private final ChopTreeGoal chop = new ChopTreeGoal();
         private final MineOreGoal mine = new MineOreGoal();
         private Goal active;
-        private int ticks;
 
         RoutineGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
+        @Override public boolean requiresUpdateEveryTick() { return true; }
         @Override public boolean canUse() {
             var candidates = new java.util.ArrayList<TaskSelector.Candidate>();
             var goals = new java.util.HashMap<String, Goal>();
@@ -173,9 +204,21 @@ public final class BotSteve extends PathfinderMob {
             candidates.add(new TaskSelector.Candidate(id, TaskSelector.Priority.ROUTINE, route.getNodeCount()));
             goals.put(id, goal);
         }
-        @Override public boolean canContinueToUse() { return active != null && ticks < 100 && active.canContinueToUse(); }
-        @Override public void start() { ticks = 0; active.start(); }
-        @Override public void tick() { ticks++; active.tick(); }
+        @Override public boolean canContinueToUse() { return active != null && active.canContinueToUse(); }
+        @Override public void start() {
+            // Candidate path searches update navigation's target; restore the selected target
+            // before starting so later recomputations cannot head to another candidate.
+            getNavigation().stop();
+            Path chosen = null;
+            if (active == collect && collect.item != null) chosen = collect.path = getNavigation().createPath(collect.item, 1);
+            else if (active == deposit && deposit.target != null) chosen = deposit.path = getNavigation().createPath(deposit.target, 1);
+            else if (active == deliver && owner() != null) chosen = deliver.path = getNavigation().createPath(owner(), 1);
+            else if (active == chop && chop.target != null) chosen = chop.path = getNavigation().createPath(chop.target, 2);
+            else if (active == mine && mine.target != null) chosen = mine.path = getNavigation().createPath(mine.target, 2);
+            if (chosen == null || !chosen.canReach()) { active = null; return; }
+            active.start();
+        }
+        @Override public void tick() { if (active != null) active.tick(); }
         @Override public void stop() { if (active != null) active.stop(); active = null; }
     }
 
@@ -334,24 +377,31 @@ public final class BotSteve extends PathfinderMob {
         private int scanCooldown;
         private int elapsed;
         private int duration;
+        private int searchOffset;
         ChopTreeGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
         @Override public boolean canUse() {
             if (role != Role.WORKER || --scanCooldown > 0) return false;
-            scanCooldown = 100;
+            scanCooldown = 20 + getRandom().nextInt(20);
             BlockPos center = blockPosition();
             var roots = new java.util.ArrayList<BlockPos>();
-            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -5, -16), center.offset(16, 5, 16))) {
                 if (!level().hasChunkAt(pos) || !level().getBlockState(pos).is(BlockTags.LOGS)) continue;
                 BlockState below = level().getBlockState(pos.below());
-                if (below.isAir() || below.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) roots.add(pos.immutable());
+                if (below.isAir() || below.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                        || below.is(BlockTags.DIRT)) roots.add(pos.immutable());
             }
             roots.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
-            for (BlockPos root : roots.subList(0, Math.min(12, roots.size()))) {
+            int rootCount = roots.size();
+            int rootLimit = Math.min(48, rootCount);
+            int rootStart = rootCount == 0 ? 0 : Math.floorMod(searchOffset, rootCount);
+            searchOffset = rootCount == 0 ? 0 : (rootStart + rootLimit) % rootCount;
+            for (int i = 0; i < rootLimit; i++) {
+                BlockPos root = roots.get((rootStart + i) % rootCount);
                 var logs = TreeSafety.inspect(level(), root);
                 if (logs.isEmpty()) continue;
                 logs.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
                 for (BlockPos log : logs) {
-                    Path candidate = getNavigation().createPath(log, 1);
+                    Path candidate = getNavigation().createPath(log, 2);
                     if (candidate != null && candidate.canReach()) {
                         target = log; expected = level().getBlockState(log); path = candidate; return true;
                     }
@@ -361,7 +411,9 @@ public final class BotSteve extends PathfinderMob {
         }
         @Override public boolean canContinueToUse() {
             return role == Role.WORKER && target != null && level().hasChunkAt(target)
-                    && level().getBlockState(target).equals(expected) && !getNavigation().isStuck()
+                    && level().getBlockState(target).equals(expected)
+                    && (distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) <= 9.0
+                            || (!getNavigation().isDone() && !getNavigation().isStuck()))
                     && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
         }
         @Override public void start() { elapsed = 0; duration = 0; getNavigation().moveTo(path, 1.0); }
@@ -438,21 +490,27 @@ public final class BotSteve extends PathfinderMob {
         private int scanCooldown;
         private int elapsed;
         private int duration;
+        private int searchOffset;
         MineOreGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
         @Override public boolean canUse() {
             if (role != Role.WORKER || --scanCooldown > 0) return false;
-            scanCooldown = 100;
+            scanCooldown = 20 + getRandom().nextInt(20);
             var candidates = new java.util.ArrayList<BlockPos>();
             BlockPos center = blockPosition();
-            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -5, -16), center.offset(16, 5, 16))) {
                 if (!level().hasChunkAt(pos)) continue;
                 BlockState state = level().getBlockState(pos);
                 if (state.is(BlockTags.ORES) && state.getDestroySpeed(level(), pos) >= 0 && pickaxeFor(state) != -1)
                     candidates.add(pos.immutable());
             }
             candidates.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
-            for (BlockPos pos : candidates.subList(0, Math.min(12, candidates.size()))) {
-                Path candidate = getNavigation().createPath(pos, 1);
+            int candidateCount = candidates.size();
+            int candidateLimit = Math.min(48, candidateCount);
+            int candidateStart = candidateCount == 0 ? 0 : Math.floorMod(searchOffset, candidateCount);
+            searchOffset = candidateCount == 0 ? 0 : (candidateStart + candidateLimit) % candidateCount;
+            for (int i = 0; i < candidateLimit; i++) {
+                BlockPos pos = candidates.get((candidateStart + i) % candidateCount);
+                Path candidate = getNavigation().createPath(pos, 2);
                 if (candidate != null && candidate.canReach()) {
                     target = pos; expected = level().getBlockState(pos); path = candidate; return true;
                 }
@@ -462,8 +520,9 @@ public final class BotSteve extends PathfinderMob {
         @Override public boolean canContinueToUse() {
             return role == Role.WORKER && target != null && level().hasChunkAt(target)
                     && level().getBlockState(target).equals(expected) && pickaxeFor(expected) != -1
-                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24
-                    && !getNavigation().isStuck();
+                    && (distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) <= 9.0
+                            || (!getNavigation().isDone() && !getNavigation().isStuck()))
+                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
         }
         @Override public void start() { elapsed = 0; duration = 0; getNavigation().moveTo(path, 1.0); }
         @Override public void tick() {
@@ -500,7 +559,7 @@ public final class BotSteve extends PathfinderMob {
         FeedAnimalsGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
         @Override public boolean canUse() {
             if (role != Role.ANIMAL || inventory.isEmpty() || --scanCooldown > 0) return false;
-            scanCooldown = 60;
+            scanCooldown = 20;
             var candidates = level().getEntitiesOfClass(Animal.class, getBoundingBox().inflate(16),
                     candidate -> candidate.isAlive() && canFeed(candidate) && foodSlot(candidate) >= 0);
             candidates.sort(java.util.Comparator.comparingDouble(BotSteve.this::distanceToSqr));
@@ -574,7 +633,7 @@ public final class BotSteve extends PathfinderMob {
         GiveOwnerGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
         @Override public boolean canUse() {
             if (inventory.isEmpty() || --scanCooldown > 0) return false;
-            scanCooldown = 80;
+            scanCooldown = 20;
             Player player = owner();
             if (player == null || !player.isAlive() || !hasOwnerDelivery(player) || hasNearbyLargeChest()) return false;
             path = getNavigation().createPath(player, 1);
@@ -623,7 +682,7 @@ public final class BotSteve extends PathfinderMob {
         DepositGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
         @Override public boolean canUse() {
             if (inventory.isEmpty() || --scanCooldown > 0) return false;
-            scanCooldown = 100;
+            scanCooldown = 30;
             var positions = new java.util.ArrayList<BlockPos>();
             BlockPos center = blockPosition();
             for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
@@ -672,7 +731,7 @@ public final class BotSteve extends PathfinderMob {
         CollectItemsGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
         @Override public boolean canUse() {
             if (--scanCooldown > 0) return false;
-            scanCooldown = 40;
+            scanCooldown = 12;
             var candidates = level().getEntitiesOfClass(ItemEntity.class, getBoundingBox().inflate(16),
                     candidate -> candidate.isAlive() && !candidate.hasPickUpDelay()
                             && inventory.canAddItem(candidate.getItem()));
