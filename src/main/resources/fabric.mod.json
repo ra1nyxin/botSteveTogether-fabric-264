@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "botstevetogether",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "name": "botSteveTogether",
   "description": "Steve companions for single player.",
   "authors": ["rainyxin"],

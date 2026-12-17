@@ -14,6 +14,21 @@ public final class TreeSafetyCheck {
         check(TreeSafety.isProtected(net.minecraft.world.level.block.Blocks.STRIPPED_CHERRY_WOOD.defaultBlockState()));
         check(TreeSafety.isProtected(net.minecraft.world.level.block.Blocks.CHERRY_PLANKS.defaultBlockState()));
         check(!TreeSafety.isProtected(net.minecraft.world.level.block.Blocks.OAK_LOG.defaultBlockState()));
+        var allowed = java.util.Set.of(
+                net.minecraft.world.level.block.Blocks.OAK_LOG, net.minecraft.world.level.block.Blocks.SPRUCE_LOG,
+                net.minecraft.world.level.block.Blocks.BIRCH_LOG, net.minecraft.world.level.block.Blocks.JUNGLE_LOG,
+                net.minecraft.world.level.block.Blocks.ACACIA_LOG, net.minecraft.world.level.block.Blocks.DARK_OAK_LOG,
+                net.minecraft.world.level.block.Blocks.PALE_OAK_LOG, net.minecraft.world.level.block.Blocks.MANGROVE_LOG,
+                net.minecraft.world.level.block.Blocks.POPLAR_LOG);
+        for (var block : net.minecraft.core.registries.BuiltInRegistries.BLOCK)
+            check(TreeSafety.isWorkable(block.defaultBlockState()) == allowed.contains(block));
+        check(!TreeSafety.isWorkable(net.minecraft.world.level.block.Blocks.STRIPPED_OAK_LOG.defaultBlockState()));
+        check(!TreeSafety.isWorkable(net.minecraft.world.level.block.Blocks.OAK_WOOD.defaultBlockState()));
+        check(!TreeSafety.isWorkable(net.minecraft.world.level.block.Blocks.OAK_PLANKS.defaultBlockState()));
+        check(!TreeSafety.isWorkable(net.minecraft.world.level.block.Blocks.OAK_FENCE.defaultBlockState()));
+        check(!TreeSafety.isWorkable(net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState()));
+        check(!TreeSafety.isWorkable(net.minecraft.world.level.block.Blocks.OAK_SLAB.defaultBlockState()));
+        check(!TreeSafety.isWorkable(net.minecraft.world.level.block.Blocks.CHERRY_LOG.defaultBlockState()));
         var blocks = new HashMap<BlockPos, TreeSafety.Kind>();
         var root = new BlockPos(0, 0, 0);
         blocks.put(root, LOG);

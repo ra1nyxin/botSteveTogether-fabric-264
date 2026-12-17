@@ -10,21 +10,29 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
 /** Finds a bounded connected batch of non-cherry logs without loading chunks. */
 final class TreeSafety {
     private static final int MAX_LOGS = 256;
+    private static final Set<Block> ALLOWED_LOGS = Set.of(
+            Blocks.OAK_LOG, Blocks.SPRUCE_LOG, Blocks.BIRCH_LOG, Blocks.JUNGLE_LOG,
+            Blocks.ACACIA_LOG, Blocks.DARK_OAK_LOG, Blocks.PALE_OAK_LOG,
+            Blocks.MANGROVE_LOG, Blocks.POPLAR_LOG);
     enum Kind { LOG, PROTECTED, OTHER, UNLOADED }
     private TreeSafety() {}
 
     static boolean isProtected(BlockState state) {
         return state.is(Blocks.CHERRY_LOG) || state.is(Blocks.CHERRY_WOOD)
                 || state.is(Blocks.STRIPPED_CHERRY_LOG) || state.is(Blocks.STRIPPED_CHERRY_WOOD)
-                || state.is(Blocks.CHERRY_PLANKS);
+                || state.is(Blocks.CHERRY_PLANKS)
+                || (!isWorkable(state) && (state.is(BlockTags.LOGS) || state.is(BlockTags.PLANKS)
+                    || state.is(BlockTags.WOODEN_FENCES) || state.is(BlockTags.FENCE_GATES)
+                    || state.is(BlockTags.WOODEN_STAIRS) || state.is(BlockTags.WOODEN_SLABS)));
     }
     static boolean isWorkable(BlockState state) {
-        return (state.is(BlockTags.LOGS) || state.is(BlockTags.PLANKS)) && !isProtected(state);
+        return ALLOWED_LOGS.contains(state.getBlock());
     }
 
     static List<BlockPos> inspect(Level level, BlockPos start) {
