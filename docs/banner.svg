@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="260" viewBox="0 0 1200 260">
+  <rect width="1200" height="260" rx="24" fill="#082b30"/>
+  <path d="M0 195h1200v65H0z" fill="#0b4145"/>
+  <g transform="translate(68 30)">
+    <rect x="30" y="0" width="96" height="96" fill="#9c684b"/>
+    <path d="M30 0h96v25H30zM30 25h15v15H30zM111 25h15v15h-15z" fill="#2e2728"/>
+    <path d="M48 48h19v11H48zm41 0h19v11H89z" fill="#54d9dc"/>
+    <path d="M62 72h32v9H62z" fill="#48312d"/>
+    <path d="M14 105h128v70H14z" fill="#20b8bc"/>
+    <path d="M14 105h22v78H14zm106 0h22v78h-22z" fill="#9c684b"/>
+    <path d="M36 175h42v45H36zm42 0h42v45H78z" fill="#244f71"/>
+  </g>
+  <text x="260" y="116" font-family="Segoe UI, Arial, sans-serif" font-size="62" font-weight="700" fill="#7df9ef">botSteveTogether</text>
+  <text x="264" y="161" font-family="Segoe UI, Arial, sans-serif" font-size="25" fill="#b5dfdc">Fabric companions for Minecraft 26.4</text>
+  <path d="M264 185h700" stroke="#1dbbb9" stroke-width="3"/>
+</svg>

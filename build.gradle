@@ -1,0 +1,41 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.19-SNAPSHOT'
+}
+
+group = 'rainyxin'
+version = '0.1.0'
+base { archivesName = 'botstevetogether-fabric-26.4' }
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.169.4+26.4'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+tasks.register('checkTaskSelector', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rainyxin.botstevetogether.ai.TaskSelectorCheck'
+}
+tasks.named('check') { dependsOn 'checkTaskSelector' }
+
+tasks.named('test') { failOnNoDiscoveredTests = false }
+
+tasks.register('checkContainerInsertion', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rainyxin.botstevetogether.inventory.ContainerInsertionCheck'
+}
+tasks.named('check') { dependsOn 'checkContainerInsertion' }
+
+tasks.register('checkTreeSafety', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rainyxin.botstevetogether.entity.TreeSafetyCheck'
+}
+tasks.named('check') { dependsOn 'checkTreeSafety' }

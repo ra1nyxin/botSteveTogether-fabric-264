@@ -1,0 +1,732 @@
+package rainyxin.botstevetogether.entity;
+
+import java.util.EnumSet;
+import java.util.UUID;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
+import net.minecraft.world.entity.ai.goal.RandomStrollGoal;
+import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.ContainerHelper;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.Container;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import rainyxin.botstevetogether.inventory.ContainerInsertion;
+import rainyxin.botstevetogether.ai.TaskSelector;
+import rainyxin.botstevetogether.BotGeneration;
+import rainyxin.botstevetogether.BotSteveTogether;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.pathfinder.PathType;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+
+/** Common persistent entity state and owner-following behavior shared by all roles. */
+public final class BotSteve extends PathfinderMob {
+    public enum Role { WORKER, DEFENSE, ANIMAL }
+    private static final java.util.List<net.minecraft.tags.TagKey<net.minecraft.world.item.Item>> ANIMAL_FOOD = java.util.List.of(
+            ItemTags.BEE_FOOD, ItemTags.SNIFFER_FOOD, ItemTags.FOX_FOOD, ItemTags.COW_FOOD,
+            ItemTags.GOAT_FOOD, ItemTags.SHEEP_FOOD, ItemTags.WOLF_FOOD, ItemTags.CAT_FOOD,
+            ItemTags.HORSE_FOOD, ItemTags.CAMEL_FOOD, ItemTags.ARMADILLO_FOOD, ItemTags.CHICKEN_FOOD,
+            ItemTags.FROG_FOOD, ItemTags.LLAMA_FOOD, ItemTags.OCELOT_FOOD, ItemTags.PANDA_FOOD,
+            ItemTags.PIG_FOOD, ItemTags.RABBIT_FOOD, ItemTags.STRIDER_FOOD, ItemTags.TURTLE_FOOD,
+            ItemTags.AXOLOTL_FOOD, ItemTags.NAUTILUS_FOOD);
+    private final SimpleContainer inventory = new SimpleContainer(36);
+    private long generation;
+    private UUID ownerId;
+    private Role role = Role.WORKER;
+
+    public BotSteve(EntityType<? extends PathfinderMob> type, Level level) {
+        super(type, level);
+        setPersistenceRequired();
+        for (EquipmentSlot slot : new EquipmentSlot[] { EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET }) setGuaranteedDrop(slot);
+        getNavigation().setCanFloat(true);
+        setPathfindingMalus(PathType.WATER, 0.0f);
+        setPathfindingMalus(PathType.WATER_BORDER, 0.0f);
+    }
+
+    public static AttributeSupplier.Builder attributes() {
+        return createMobAttributes().add(Attributes.MAX_HEALTH, 20.0)
+                .add(Attributes.MOVEMENT_SPEED, 0.25)
+                .add(Attributes.ATTACK_DAMAGE, 2.0)
+                .add(Attributes.FOLLOW_RANGE, 32.0);
+    }
+
+    public void initialize(UUID ownerId, Role role) {
+        this.ownerId = java.util.Objects.requireNonNull(ownerId);
+        this.role = java.util.Objects.requireNonNull(role);
+        if (level() instanceof ServerLevel serverLevel) generation = BotGeneration.get(serverLevel.getServer()).value();
+    }
+
+    public Role role() { return role; }
+    public Player owner() { return ownerId == null ? null : level().getPlayerByUUID(ownerId); }
+
+    @Override protected void registerGoals() {
+        goalSelector.addGoal(0, new FloatGoal(this));
+        goalSelector.addGoal(1, new FollowOwnerGoal());
+        goalSelector.addGoal(2, new MeleeAttackGoal(this, 1.1, true) {
+            @Override public boolean canUse() { return role == Role.DEFENSE && super.canUse(); }
+            @Override public boolean canContinueToUse() { return role == Role.DEFENSE && super.canContinueToUse(); }
+        });
+        goalSelector.addGoal(3, new FeedAnimalsGoal());
+        goalSelector.addGoal(4, new RoutineGoal());
+        goalSelector.addGoal(8, new RandomStrollGoal(this, 0.8) {
+            @Override public boolean canUse() { return role == Role.DEFENSE && nearOwner() && super.canUse(); }
+            @Override public boolean canContinueToUse() { return role == Role.DEFENSE && nearOwner() && super.canContinueToUse(); }
+        });
+        targetSelector.addGoal(1, new NearestAttackableTargetGoal<>(this, LivingEntity.class, 10, true, false,
+                (target, world) -> role == Role.DEFENSE && target instanceof Enemy
+                        && owner() != null && target.distanceToSqr(owner()) < 80.0 * 80.0) {
+            @Override public boolean canContinueToUse() {
+                Player player = owner();
+                LivingEntity enemy = getTarget();
+                return player != null && enemy != null && enemy.distanceToSqr(player) < 80.0 * 80.0
+                        && super.canContinueToUse();
+            }
+        });
+    }
+
+    @Override public boolean canBreatheUnderwater() { return true; }
+
+    @Override public void tick() {
+        if (level() instanceof ServerLevel serverLevel
+                && generation != BotGeneration.get(serverLevel.getServer()).value()) {
+            discard();
+            return;
+        }
+        if (level() instanceof ServerLevel serverLevel && tickCount % 20 == 0)
+            serverLevel.getChunkSource().addTicketWithRadius(BotSteveTogether.BOT_TICKET, chunkPosition(), 2);
+        super.tick();
+    }
+
+    @Override protected void customServerAiStep(ServerLevel level) {
+        super.customServerAiStep(level);
+        if (tickCount % 20 != 0) return;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            var equippable = stack.get(DataComponents.EQUIPPABLE);
+            if (equippable == null || !equippable.slot().isArmor()) continue;
+            String kind = equipmentKind(stack);
+            ItemStack current = getItemBySlot(equippable.slot());
+            if (current.isEmpty() || equipmentScore(stack, kind) > equipmentScore(current, kind))
+                equipFromInventory(slot, equippable.slot());
+        }
+        if (role == Role.DEFENSE && getTarget() != null) {
+            for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                ItemStack candidate = inventory.getItem(slot);
+                if (candidate.is(ItemTags.SWORDS) && (!getMainHandItem().is(ItemTags.SWORDS)
+                        || equipmentScore(candidate, "sword") > equipmentScore(getMainHandItem(), "sword")))
+                    equipFromInventory(slot);
+            }
+        }
+    }
+
+    private boolean nearOwner() {
+        Player player = owner();
+        return player != null && distanceToSqr(player) < 70.0 * 70.0;
+    }
+
+    /** Chooses reachable routine work by route length; combat and owner recovery preempt it. */
+    private final class RoutineGoal extends Goal {
+        private final CollectItemsGoal collect = new CollectItemsGoal();
+        private final DepositGoal deposit = new DepositGoal();
+        private final GiveOwnerGoal deliver = new GiveOwnerGoal();
+        private final ChopTreeGoal chop = new ChopTreeGoal();
+        private final MineOreGoal mine = new MineOreGoal();
+        private Goal active;
+        private int ticks;
+
+        RoutineGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
+        @Override public boolean canUse() {
+            var candidates = new java.util.ArrayList<TaskSelector.Candidate>();
+            var goals = new java.util.HashMap<String, Goal>();
+            if (collect.canUse()) add(candidates, goals, "collect", collect, collect.path);
+            if (deposit.canUse()) add(candidates, goals, "deposit", deposit, deposit.path);
+            if (deliver.canUse()) add(candidates, goals, "deliver", deliver, deliver.path);
+            if (chop.canUse()) add(candidates, goals, "chop", chop, chop.path);
+            if (mine.canUse()) add(candidates, goals, "mine", mine, mine.path);
+            active = TaskSelector.choose(candidates, null).map(candidate -> goals.get(candidate.id())).orElse(null);
+            return active != null;
+        }
+        private void add(java.util.List<TaskSelector.Candidate> candidates, java.util.Map<String, Goal> goals,
+                         String id, Goal goal, Path route) {
+            candidates.add(new TaskSelector.Candidate(id, TaskSelector.Priority.ROUTINE, route.getNodeCount()));
+            goals.put(id, goal);
+        }
+        @Override public boolean canContinueToUse() { return active != null && ticks < 100 && active.canContinueToUse(); }
+        @Override public void start() { ticks = 0; active.start(); }
+        @Override public void tick() { ticks++; active.tick(); }
+        @Override public void stop() { if (active != null) active.stop(); active = null; }
+    }
+
+    @Override protected void addAdditionalSaveData(ValueOutput output) {
+        super.addAdditionalSaveData(output);
+        if (ownerId != null) output.putString("Owner", ownerId.toString());
+        output.putString("Role", role.name());
+        output.putLong("BotGeneration", generation);
+        ContainerHelper.saveAllItems(output, inventory.getItems());
+    }
+
+    @Override protected void dropCustomDeathLoot(ServerLevel level,
+            net.minecraft.world.damagesource.DamageSource source, boolean recentlyHit) {
+        super.dropCustomDeathLoot(level, source, recentlyHit);
+        net.minecraft.world.Containers.dropContents(level, this, inventory);
+        inventory.clearContent();
+    }
+
+    @Override protected void readAdditionalSaveData(ValueInput input) {
+        super.readAdditionalSaveData(input);
+        ContainerHelper.loadAllItems(input, inventory.getItems());
+        generation = input.getLongOr("BotGeneration", 0L);
+        try { ownerId = UUID.fromString(input.getStringOr("Owner", "")); }
+        catch (IllegalArgumentException ignored) { ownerId = null; }
+        try { role = Role.valueOf(input.getStringOr("Role", "WORKER")); }
+        catch (IllegalArgumentException ignored) { role = Role.WORKER; }
+    }
+
+    private String equipmentKind(ItemStack stack) {
+        if (stack.is(ItemTags.AXES)) return "axe";
+        if (stack.is(ItemTags.PICKAXES)) return "pickaxe";
+        if (stack.is(ItemTags.SWORDS)) return "sword";
+        if (stack.is(ItemTags.SHOVELS)) return "shovel";
+        if (stack.is(ItemTags.HOES)) return "hoe";
+        var equippable = stack.get(DataComponents.EQUIPPABLE);
+        if (equippable != null && equippable.slot().isArmor()) return "armor_" + equippable.slot().getName();
+        return null;
+    }
+
+    private double equipmentScore(ItemStack stack, String kind) {
+        if (stack.isEmpty()) return Double.NEGATIVE_INFINITY;
+        double[] attributeScore = {0};
+        EquipmentSlot slot = kind.startsWith("armor_")
+                ? stack.get(DataComponents.EQUIPPABLE).slot() : EquipmentSlot.MAINHAND;
+        stack.forEachModifier(slot, (attribute, modifier) -> {
+            if (attribute.equals(Attributes.ATTACK_DAMAGE) || attribute.equals(Attributes.ARMOR))
+                attributeScore[0] += modifier.amount();
+        });
+        double result = attributeScore[0] * 100.0;
+        if (kind.equals("pickaxe")) {
+            BlockState diamondOre = net.minecraft.world.level.block.Blocks.DIAMOND_ORE.defaultBlockState();
+            result += stack.isCorrectToolForDrops(diamondOre) ? 1000 : 0;
+            result += stack.getDestroySpeed(diamondOre) * 10;
+        } else if (kind.equals("axe")) {
+            result += stack.getDestroySpeed(net.minecraft.world.level.block.Blocks.OAK_LOG.defaultBlockState()) * 10;
+        }
+        if (stack.isDamageableItem() && stack.getMaxDamage() > 0)
+            result += (double) (stack.getMaxDamage() - stack.getDamageValue()) / stack.getMaxDamage();
+        return result;
+    }
+
+    private boolean retain(ItemStack stack) {
+        if (role == Role.ANIMAL && ANIMAL_FOOD.stream().anyMatch(stack::is)) return true;
+        String kind = equipmentKind(stack);
+        if (kind == null) return false;
+        ItemStack equipped = kind.startsWith("armor_")
+                ? getItemBySlot(stack.get(DataComponents.EQUIPPABLE).slot()) : getMainHandItem();
+        double best = kind.equals(equipmentKind(equipped)) ? equipmentScore(equipped, kind) : Double.NEGATIVE_INFINITY;
+        ItemStack chosen = null;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack candidate = inventory.getItem(slot);
+            if (!kind.equals(equipmentKind(candidate))) continue;
+            double score = equipmentScore(candidate, kind);
+            if (score > best) { best = score; chosen = candidate; }
+        }
+        return chosen == stack;
+    }
+
+    private Container doubleChest(BlockPos pos) {
+        if (!level().hasChunkAt(pos)) return null;
+        BlockState state = level().getBlockState(pos);
+        if (!(state.getBlock() instanceof ChestBlock chest)
+                || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE) return null;
+        Container result = ChestBlock.getContainer(chest, state, level(), pos, false);
+        return result != null && result.getContainerSize() == 54 ? result : null;
+    }
+
+    private boolean hasDepositFor(Container destination) {
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (!stack.isEmpty() && !retain(stack) && ContainerInsertion.canInsert(destination, stack)) return true;
+        }
+        return false;
+    }
+
+    private int foodSlot(Animal animal) {
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (!stack.isEmpty() && animal.isFood(stack) && canKeepFoodRemainder(slot, stack)) return slot;
+        }
+        return -1;
+    }
+
+    private boolean canKeepFoodRemainder(int foodSlot, ItemStack food) {
+        var useRemainder = food.get(DataComponents.USE_REMAINDER);
+        if (useRemainder == null) return true;
+        ItemStack remainder = useRemainder.convertInto().create();
+        int needed = remainder.getCount();
+        for (int slot = 0; slot < inventory.getContainerSize() && needed > 0; slot++) {
+            ItemStack current = inventory.getItem(slot);
+            if (slot == foodSlot && current.getCount() == 1) current = ItemStack.EMPTY;
+            if (!inventory.canPlaceItem(slot, remainder)) continue;
+            if (!current.isEmpty() && !ItemStack.isSameItemSameComponents(current, remainder)) continue;
+            int limit = Math.min(remainder.getMaxStackSize(), inventory.getMaxStackSize(remainder));
+            needed -= Math.min(needed, Math.max(0, limit - current.getCount()));
+        }
+        return needed == 0;
+    }
+
+    private boolean canFeed(Animal animal) {
+        return animal.canAgeUp() || (animal.getAge() == 0 && animal.canFallInLove());
+    }
+
+    private int pickaxeFor(BlockState state) {
+        ItemStack held = getMainHandItem();
+        int bestSlot = held.is(ItemTags.PICKAXES) && held.isCorrectToolForDrops(state) ? -2 : -1;
+        double best = bestSlot == -2 ? equipmentScore(held, "pickaxe") : Double.NEGATIVE_INFINITY;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.is(ItemTags.PICKAXES) && stack.isCorrectToolForDrops(state)
+                    && (held.isEmpty() || stack.getCount() == 1 || inventory.canAddItem(held))
+                    && equipmentScore(stack, "pickaxe") > best) {
+                best = equipmentScore(stack, "pickaxe"); bestSlot = slot;
+            }
+        }
+        return bestSlot;
+    }
+
+    private int axeSlot() {
+        int bestSlot = getMainHandItem().is(ItemTags.AXES) ? -2 : -1;
+        double best = bestSlot == -2 ? equipmentScore(getMainHandItem(), "axe") : Double.NEGATIVE_INFINITY;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.is(ItemTags.AXES) && (getMainHandItem().isEmpty() || stack.getCount() == 1
+                    || inventory.canAddItem(getMainHandItem())) && equipmentScore(stack, "axe") > best) {
+                best = equipmentScore(stack, "axe"); bestSlot = slot;
+            }
+        }
+        return bestSlot;
+    }
+
+    private final class ChopTreeGoal extends Goal {
+        private BlockPos target;
+        private BlockState expected;
+        private Path path;
+        private int scanCooldown;
+        private int elapsed;
+        private int duration;
+        ChopTreeGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
+        @Override public boolean canUse() {
+            if (role != Role.WORKER || --scanCooldown > 0) return false;
+            scanCooldown = 100;
+            BlockPos center = blockPosition();
+            var roots = new java.util.ArrayList<BlockPos>();
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+                if (!level().hasChunkAt(pos) || !level().getBlockState(pos).is(BlockTags.LOGS)) continue;
+                BlockState below = level().getBlockState(pos.below());
+                if (below.isAir() || below.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) roots.add(pos.immutable());
+            }
+            roots.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
+            for (BlockPos root : roots.subList(0, Math.min(12, roots.size()))) {
+                var logs = TreeSafety.inspect(level(), root);
+                if (logs.isEmpty()) continue;
+                logs.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
+                for (BlockPos log : logs) {
+                    Path candidate = getNavigation().createPath(log, 1);
+                    if (candidate != null && candidate.canReach()) {
+                        target = log; expected = level().getBlockState(log); path = candidate; return true;
+                    }
+                }
+            }
+            return false;
+        }
+        @Override public boolean canContinueToUse() {
+            return role == Role.WORKER && target != null && level().hasChunkAt(target)
+                    && level().getBlockState(target).equals(expected) && !getNavigation().isStuck()
+                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
+        }
+        @Override public void start() { elapsed = 0; duration = 0; getNavigation().moveTo(path, 1.0); }
+        @Override public void tick() {
+            if (target == null || distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) > 9.0) return;
+            getNavigation().stop();
+            getLookControl().setLookAt(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5);
+            if (duration == 0) {
+                int axe = axeSlot();
+                if (axe >= 0) equipFromInventory(axe);
+                else if (axe == -1 && !getMainHandItem().isEmpty()) {
+                    ItemStack remaining = ContainerInsertion.insert(inventory, getMainHandItem());
+                    setItemSlot(EquipmentSlot.MAINHAND, remaining);
+                }
+                float speed = Math.max(1, getMainHandItem().getDestroySpeed(expected));
+                duration = Math.max(5, Math.min(300, (int) Math.ceil(expected.getDestroySpeed(level(), target) * 30 / speed)));
+            }
+            if (++elapsed % 5 == 0) swingForAttack(InteractionHand.MAIN_HAND);
+            level().destroyBlockProgress(getId(), target, Math.min(9, elapsed * 10 / duration));
+            if (elapsed >= duration && level() instanceof ServerLevel server) {
+                var tree = new java.util.ArrayList<>(TreeSafety.inspect(server, target));
+                tree.sort(java.util.Comparator.<BlockPos>comparingInt(pos -> pos.getY()).reversed());
+                for (BlockPos log : tree) {
+                    BlockState state = server.getBlockState(log);
+                    if (!state.is(BlockTags.LOGS) || state.getDestroySpeed(server, log) < 0) continue;
+                    if (breakWithHeldTool(server, log, state) && !getMainHandItem().isEmpty()
+                            && getMainHandItem().isDamageableItem())
+                        getMainHandItem().hurtAndBreak(1, BotSteve.this, EquipmentSlot.MAINHAND);
+                }
+                level().destroyBlockProgress(getId(), target, -1);
+                scanCooldown = 0;
+                target = null;
+            }
+        }
+        @Override public void stop() {
+            if (target != null) level().destroyBlockProgress(getId(), target, -1);
+            getNavigation().stop(); target = null; path = null; expected = null;
+        }
+    }
+
+    private boolean equipFromInventory(int slot) {
+        return equipFromInventory(slot, EquipmentSlot.MAINHAND);
+    }
+
+    private boolean equipFromInventory(int slot, EquipmentSlot equipmentSlot) {
+        if (slot == -2) return true;
+        if (slot < 0) return false;
+        ItemStack old = getItemBySlot(equipmentSlot);
+        ItemStack candidate = inventory.getItem(slot);
+        if (!old.isEmpty() && candidate.getCount() != 1 && !inventory.canAddItem(old)) return false;
+        ItemStack selected = inventory.removeItem(slot, 1);
+        if (selected.isEmpty()) return false;
+        setItemSlot(equipmentSlot, selected);
+        if (!old.isEmpty()) {
+            ItemStack remainder = ContainerInsertion.insert(inventory, old);
+            if (!remainder.isEmpty()) throw new IllegalStateException("No space for replaced tool");
+        }
+        return true;
+    }
+
+    private boolean breakWithHeldTool(ServerLevel level, BlockPos pos, BlockState expected) {
+        if (!level.mayInteract(this, pos) || !level.getBlockState(pos).equals(expected)) return false;
+        var blockEntity = expected.hasBlockEntity() ? level.getBlockEntity(pos) : null;
+        ItemStack tool = getMainHandItem().copy();
+        if (!level.destroyBlock(pos, false, this)) return false;
+        net.minecraft.world.level.block.Block.dropResources(expected, level, pos, blockEntity, this, tool);
+        return true;
+    }
+
+    private final class MineOreGoal extends Goal {
+        private BlockPos target;
+        private BlockState expected;
+        private Path path;
+        private int scanCooldown;
+        private int elapsed;
+        private int duration;
+        MineOreGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
+        @Override public boolean canUse() {
+            if (role != Role.WORKER || --scanCooldown > 0) return false;
+            scanCooldown = 100;
+            var candidates = new java.util.ArrayList<BlockPos>();
+            BlockPos center = blockPosition();
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+                if (!level().hasChunkAt(pos)) continue;
+                BlockState state = level().getBlockState(pos);
+                if (state.is(BlockTags.ORES) && state.getDestroySpeed(level(), pos) >= 0 && pickaxeFor(state) != -1)
+                    candidates.add(pos.immutable());
+            }
+            candidates.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
+            for (BlockPos pos : candidates.subList(0, Math.min(12, candidates.size()))) {
+                Path candidate = getNavigation().createPath(pos, 1);
+                if (candidate != null && candidate.canReach()) {
+                    target = pos; expected = level().getBlockState(pos); path = candidate; return true;
+                }
+            }
+            return false;
+        }
+        @Override public boolean canContinueToUse() {
+            return role == Role.WORKER && target != null && level().hasChunkAt(target)
+                    && level().getBlockState(target).equals(expected) && pickaxeFor(expected) != -1
+                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24
+                    && !getNavigation().isStuck();
+        }
+        @Override public void start() { elapsed = 0; duration = 0; getNavigation().moveTo(path, 1.0); }
+        @Override public void tick() {
+            if (target == null || distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) > 9.0) return;
+            getNavigation().stop();
+            getLookControl().setLookAt(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5);
+            if (duration == 0) {
+                if (!equipFromInventory(pickaxeFor(expected))) { target = null; return; }
+                float speed = Math.max(1, getMainHandItem().getDestroySpeed(expected));
+                duration = Math.max(5, Math.min(300, (int) Math.ceil(expected.getDestroySpeed(level(), target) * 30 / speed)));
+            }
+            if (++elapsed % 5 == 0) swingForAttack(InteractionHand.MAIN_HAND);
+            level().destroyBlockProgress(getId(), target, Math.min(9, elapsed * 10 / duration));
+            if (elapsed >= duration && level() instanceof ServerLevel server) {
+                if (getMainHandItem().is(ItemTags.PICKAXES) && getMainHandItem().isCorrectToolForDrops(expected)
+                        && breakWithHeldTool(server, target, expected))
+                    getMainHandItem().hurtAndBreak(1, BotSteve.this, EquipmentSlot.MAINHAND);
+                level().destroyBlockProgress(getId(), target, -1);
+                scanCooldown = 0;
+                target = null;
+            }
+        }
+        @Override public void stop() {
+            if (target != null) level().destroyBlockProgress(getId(), target, -1);
+            getNavigation().stop(); target = null; path = null; expected = null;
+        }
+    }
+
+    private final class FeedAnimalsGoal extends Goal {
+        private Animal animal;
+        private Path path;
+        private int scanCooldown;
+        private int recalcCooldown;
+        FeedAnimalsGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
+        @Override public boolean canUse() {
+            if (role != Role.ANIMAL || inventory.isEmpty() || --scanCooldown > 0) return false;
+            scanCooldown = 60;
+            var candidates = level().getEntitiesOfClass(Animal.class, getBoundingBox().inflate(16),
+                    candidate -> candidate.isAlive() && canFeed(candidate) && foodSlot(candidate) >= 0);
+            candidates.sort(java.util.Comparator.comparingDouble(BotSteve.this::distanceToSqr));
+            for (Animal candidate : candidates.subList(0, Math.min(8, candidates.size()))) {
+                Path next = getNavigation().createPath(candidate, 1);
+                if (next != null && next.canReach()) { animal = candidate; path = next; return true; }
+            }
+            return false;
+        }
+        @Override public boolean canContinueToUse() {
+            return role == Role.ANIMAL && animal != null && animal.isAlive() && canFeed(animal)
+                    && foodSlot(animal) >= 0 && distanceToSqr(animal) < 24 * 24 && !getNavigation().isStuck();
+        }
+        @Override public void start() { getNavigation().moveTo(path, 1.0); recalcCooldown = 20; }
+        @Override public void tick() {
+            if (animal == null) return;
+            getLookControl().setLookAt(animal);
+            if (distanceToSqr(animal) < 4.0) {
+                int slot = foodSlot(animal);
+                if (slot >= 0 && canFeed(animal)) {
+                    ItemStack food = inventory.getItem(slot);
+                    var useRemainder = food.get(DataComponents.USE_REMAINDER);
+                    ItemStack remainder = useRemainder == null ? ItemStack.EMPTY : useRemainder.convertInto().create();
+                    inventory.removeItem(slot, 1);
+                    if (!remainder.isEmpty() && !ContainerInsertion.insert(inventory, remainder).isEmpty())
+                        throw new IllegalStateException("No space for food remainder");
+                    if (animal.canAgeUp()) animal.ageUp(net.minecraft.world.entity.AgeableMob.getSpeedUpSecondsWhenFeeding(-animal.getAge()), true);
+                    else animal.setInLove(owner());
+                }
+                animal = null;
+            } else if (--recalcCooldown <= 0) {
+                recalcCooldown = 20;
+                Path next = getNavigation().createPath(animal, 1);
+                if (next == null || !next.canReach()) animal = null;
+                else getNavigation().moveTo(next, 1.0);
+            }
+        }
+        @Override public void stop() { getNavigation().stop(); animal = null; path = null; }
+    }
+    private boolean hasNearbyLargeChest() {
+        BlockPos center = blockPosition();
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+            if (!level().hasChunkAt(pos)) continue;
+            BlockState state = level().getBlockState(pos);
+            if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) return true;
+        }
+        return false;
+    }
+
+    private boolean ownerCanAccept(Player player, ItemStack offered) {
+        for (int slot = 0; slot < 36; slot++) {
+            ItemStack current = player.getInventory().getItem(slot);
+            if (current.isEmpty() || (ItemStack.isSameItemSameComponents(current, offered)
+                    && current.getCount() < current.getMaxStackSize())) return true;
+        }
+        return false;
+    }
+
+    private boolean hasOwnerDelivery(Player player) {
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (!stack.isEmpty() && !retain(stack) && ownerCanAccept(player, stack)) return true;
+        }
+        return false;
+    }
+
+    private final class GiveOwnerGoal extends Goal {
+        private Path path;
+        private int scanCooldown;
+        private int recalcCooldown;
+        GiveOwnerGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
+        @Override public boolean canUse() {
+            if (inventory.isEmpty() || --scanCooldown > 0) return false;
+            scanCooldown = 80;
+            Player player = owner();
+            if (player == null || !player.isAlive() || !hasOwnerDelivery(player) || hasNearbyLargeChest()) return false;
+            path = getNavigation().createPath(player, 1);
+            return path != null && path.canReach();
+        }
+        @Override public boolean canContinueToUse() {
+            Player player = owner();
+            return path != null && player != null && player.isAlive() && hasOwnerDelivery(player)
+                    && distanceToSqr(player) < 100 * 100 && !getNavigation().isStuck();
+        }
+        @Override public void start() { getNavigation().moveTo(path, 1.0); recalcCooldown = 20; }
+        @Override public void tick() {
+            Player player = owner();
+            if (player == null) return;
+            if (distanceToSqr(player) <= 4.0) {
+                if (hasNearbyLargeChest()) { path = null; return; }
+                for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                    ItemStack stack = inventory.getItem(slot);
+                    if (stack.isEmpty() || retain(stack) || !ownerCanAccept(player, stack)) continue;
+                    ItemEntity dropped = new ItemEntity(level(), getX(), getY() + 0.7, getZ(), stack.copy());
+                    dropped.setTarget(player.getUUID());
+                    dropped.setThrower(BotSteve.this);
+                    dropped.setPickUpDelay(0);
+                    if (!level().addFreshEntity(dropped)) break;
+                    dropped.playerTouch(player);
+                    ItemStack remaining = dropped.isRemoved() ? ItemStack.EMPTY : dropped.getItem().copy();
+                    if (!dropped.isRemoved()) dropped.discard();
+                    inventory.setItem(slot, remaining);
+                    swingForAttack(InteractionHand.MAIN_HAND);
+                }
+                path = null;
+            } else if (--recalcCooldown <= 0) {
+                recalcCooldown = 20;
+                Path next = getNavigation().createPath(player, 1);
+                if (next == null || !next.canReach()) path = null;
+                else getNavigation().moveTo(next, 1.0);
+            }
+        }
+        @Override public void stop() { getNavigation().stop(); path = null; }
+    }
+
+    private final class DepositGoal extends Goal {
+        private BlockPos target;
+        private Path path;
+        private int scanCooldown;
+        DepositGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
+        @Override public boolean canUse() {
+            if (inventory.isEmpty() || --scanCooldown > 0) return false;
+            scanCooldown = 100;
+            var positions = new java.util.ArrayList<BlockPos>();
+            BlockPos center = blockPosition();
+            for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
+                if (!level().hasChunkAt(pos)) continue;
+                BlockState state = level().getBlockState(pos);
+                if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) == ChestType.LEFT)
+                    positions.add(pos.immutable());
+            }
+            positions.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
+            for (BlockPos pos : positions) {
+                Container chest = doubleChest(pos);
+                if (chest == null || !hasDepositFor(chest)) continue;
+                Path candidate = getNavigation().createPath(pos, 1);
+                if (candidate != null && candidate.canReach()) {
+                    target = pos;
+                    path = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+        @Override public boolean canContinueToUse() {
+            return target != null && doubleChest(target) != null && !getNavigation().isStuck()
+                    && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
+        }
+        @Override public void start() { getNavigation().moveTo(path, 1.0); }
+        @Override public void tick() {
+            if (target == null || distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) > 6.25) return;
+            Container chest = doubleChest(target);
+            if (chest != null) {
+                for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                    ItemStack stack = inventory.getItem(slot);
+                    if (!stack.isEmpty() && !retain(stack))
+                        inventory.setItem(slot, ContainerInsertion.insert(chest, stack));
+                }
+            }
+            target = null;
+        }
+        @Override public void stop() { getNavigation().stop(); target = null; path = null; }
+    }
+    private final class CollectItemsGoal extends Goal {
+        private ItemEntity item;
+        private Path path;
+        private int scanCooldown;
+        private int recalcCooldown;
+        CollectItemsGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
+        @Override public boolean canUse() {
+            if (--scanCooldown > 0) return false;
+            scanCooldown = 40;
+            var candidates = level().getEntitiesOfClass(ItemEntity.class, getBoundingBox().inflate(16),
+                    candidate -> candidate.isAlive() && !candidate.hasPickUpDelay()
+                            && inventory.canAddItem(candidate.getItem()));
+            candidates.sort(java.util.Comparator.comparingDouble(BotSteve.this::distanceToSqr));
+            for (ItemEntity candidate : candidates.subList(0, Math.min(8, candidates.size()))) {
+                Path candidatePath = getNavigation().createPath(candidate, 1);
+                if (candidatePath != null && candidatePath.canReach()) {
+                    item = candidate;
+                    path = candidatePath;
+                    return true;
+                }
+            }
+            return false;
+        }
+        @Override public boolean canContinueToUse() {
+            return item != null && item.isAlive() && !item.hasPickUpDelay()
+                    && inventory.canAddItem(item.getItem()) && distanceToSqr(item) < 24 * 24
+                    && !getNavigation().isStuck();
+        }
+        @Override public void start() { getNavigation().moveTo(path, 1.0); recalcCooldown = 20; }
+        @Override public void tick() {
+            if (item == null) return;
+            if (distanceToSqr(item) < 2.25) {
+                ItemStack remainder = ContainerInsertion.insert(inventory, item.getItem());
+                if (remainder.isEmpty()) item.discard(); else item.setItem(remainder);
+                item = null;
+            } else if (--recalcCooldown <= 0) {
+                recalcCooldown = 20;
+                Path next = getNavigation().createPath(item, 1);
+                if (next == null || !next.canReach()) item = null;
+                else getNavigation().moveTo(next, 1.0);
+            }
+        }
+        @Override public void stop() { getNavigation().stop(); item = null; path = null; }
+    }
+    private final class FollowOwnerGoal extends Goal {
+        private int cooldown;
+        FollowOwnerGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
+        @Override public boolean canUse() {
+            Player player = owner();
+            return player != null && player.isAlive() && distanceToSqr(player) > 80.0 * 80.0;
+        }
+        @Override public boolean canContinueToUse() {
+            Player player = owner();
+            return player != null && player.isAlive() && distanceToSqr(player) > 64.0 * 64.0;
+        }
+        @Override public void tick() {
+            Player player = owner();
+            if (player != null && --cooldown <= 0) {
+                cooldown = 20;
+                getNavigation().moveTo(player, 1.25);
+            }
+        }
+        @Override public void start() { setSprinting(true); }
+        @Override public void stop() { getNavigation().stop(); setSprinting(false); cooldown = 0; }
+    }
+}

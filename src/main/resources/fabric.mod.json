@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "botstevetogether",
+  "version": "0.1.0",
+  "name": "botSteveTogether",
+  "description": "Steve companions for single player.",
+  "authors": ["rainyxin"],
+  "environment": "*",
+  "entrypoints": { "main": ["rainyxin.botstevetogether.BotSteveTogether"], "client": ["rainyxin.botstevetogether.client.BotSteveClient"] },
+  "depends": { "fabricloader": ">=0.20.1", "minecraft": "26.4", "java": ">=25", "fabric-api": "*" }
+}
