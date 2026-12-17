@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'rainyxin'
-version = '0.1.1'
+version = '0.1.2'
 base { archivesName = 'botstevetogether-fabric-26.4' }
 
 dependencies {
@@ -46,3 +46,17 @@ tasks.register('checkCombatFootwork', JavaExec) {
     mainClass = 'rainyxin.botstevetogether.entity.CombatFootworkCheck'
 }
 tasks.named('check') { dependsOn 'checkCombatFootwork' }
+
+tasks.register('checkCoordination', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rainyxin.botstevetogether.entity.CoordinationCheck'
+}
+tasks.named('check') { dependsOn 'checkCoordination' }
+
+tasks.register('checkSpawnCommand', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rainyxin.botstevetogether.SpawnCommandCheck'
+}
+tasks.named('check') { dependsOn 'checkSpawnCommand' }

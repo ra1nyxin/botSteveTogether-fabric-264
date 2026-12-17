@@ -10,7 +10,6 @@ import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.RandomStrollGoal;
-import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.animal.Animal;
@@ -87,23 +86,19 @@ public final class BotSteve extends PathfinderMob {
         goalSelector.addGoal(2, new TacticalMeleeGoal());
         goalSelector.addGoal(3, new FeedAnimalsGoal());
         goalSelector.addGoal(4, new RoutineGoal());
-        goalSelector.addGoal(8, new RandomStrollGoal(this, 0.95, 40) {
+        goalSelector.addGoal(8, new RandomStrollGoal(this, 1.2, 40) {
             @Override public boolean canUse() { return nearOwner() && super.canUse(); }
             @Override public boolean canContinueToUse() { return nearOwner() && super.canContinueToUse(); }
         });
-        targetSelector.addGoal(1, new NearestAttackableTargetGoal<>(this, LivingEntity.class, 10, true, false,
-                (target, world) -> role == Role.DEFENSE && target instanceof Enemy
-                        && owner() != null && target.distanceToSqr(owner()) < 80.0 * 80.0) {
-            @Override public boolean canContinueToUse() {
-                Player player = owner();
-                LivingEntity enemy = getTarget();
-                return player != null && enemy != null && enemy.distanceToSqr(player) < 80.0 * 80.0
-                        && super.canContinueToUse();
-            }
-        });
+        targetSelector.addGoal(1, new BalancedTargetGoal());
     }
 
     @Override public boolean canBreatheUnderwater() { return true; }
+
+    @Override public void remove(net.minecraft.world.entity.Entity.RemovalReason reason) {
+        if (!level().isClientSide()) WorkReservations.forLevel(level()).releaseAll(getUUID());
+        super.remove(reason);
+    }
 
     @Override public void tick() {
         if (level() instanceof ServerLevel serverLevel
@@ -113,6 +108,7 @@ public final class BotSteve extends PathfinderMob {
         }
         if (level() instanceof ServerLevel serverLevel && tickCount % 20 == 0)
             serverLevel.getChunkSource().addTicketWithRadius(BotSteveTogether.BOT_TICKET, chunkPosition(), 2);
+        if (!isSprinting()) setSprinting(true);
         super.tick();
     }
 
@@ -141,6 +137,48 @@ public final class BotSteve extends PathfinderMob {
     private boolean nearOwner() {
         Player player = owner();
         return player != null && distanceToSqr(player) < 70.0 * 70.0;
+    }
+
+    private final class BalancedTargetGoal extends Goal {
+        private LivingEntity selected;
+        private int rescan;
+        BalancedTargetGoal() { setFlags(EnumSet.of(Flag.TARGET)); }
+        private boolean valid(LivingEntity enemy, Player player) {
+            return enemy != null && enemy.isAlive() && enemy instanceof Enemy && canAttack(enemy)
+                    && enemy.distanceToSqr(player) < 80.0 * 80.0;
+        }
+        private LivingEntity selectTarget() {
+            Player player = owner();
+            if (role != Role.DEFENSE || player == null || !player.isAlive()) return null;
+            var enemies = level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(32),
+                    enemy -> valid(enemy, player) && (enemy == getTarget() || getSensing().hasLineOfSight(enemy)));
+            var guards = level().getEntitiesOfClass(BotSteve.class, player.getBoundingBox().inflate(100),
+                    guard -> guard != BotSteve.this && guard.isAlive() && guard.role == Role.DEFENSE
+                            && java.util.Objects.equals(guard.ownerId, ownerId));
+            var loads = new java.util.IdentityHashMap<LivingEntity, Integer>();
+            for (BotSteve guard : guards) {
+                LivingEntity target = guard.getTarget();
+                if (target != null) loads.merge(target, 1, Integer::sum);
+            }
+            var candidates = new java.util.ArrayList<GuardAllocation.Candidate<LivingEntity>>();
+            for (LivingEntity enemy : enemies)
+                candidates.add(new GuardAllocation.Candidate<>(enemy, loads.getOrDefault(enemy, 0),
+                        distanceToSqr(enemy), enemy == getTarget()));
+            return GuardAllocation.choose(candidates).map(GuardAllocation.Candidate::target).orElse(null);
+        }
+        @Override public boolean canUse() { selected = selectTarget(); return selected != null; }
+        @Override public boolean canContinueToUse() {
+            Player player = owner();
+            return role == Role.DEFENSE && player != null && valid(getTarget(), player);
+        }
+        @Override public void start() { setTarget(selected); rescan = 20; }
+        @Override public void tick() {
+            if (--rescan > 0) return;
+            rescan = 20;
+            LivingEntity next = selectTarget();
+            if (next != null && next != getTarget()) setTarget(next);
+        }
+        @Override public void stop() { setTarget(null); selected = null; }
     }
 
     /** Keep attacking with vanilla melee rules while looking for safe flanking steps. */
@@ -264,20 +302,41 @@ public final class BotSteve extends PathfinderMob {
         EquipmentSlot slot = kind.startsWith("armor_")
                 ? stack.get(DataComponents.EQUIPPABLE).slot() : EquipmentSlot.MAINHAND;
         stack.forEachModifier(slot, (attribute, modifier) -> {
-            if (attribute.equals(Attributes.ATTACK_DAMAGE) || attribute.equals(Attributes.ARMOR))
+            if (attribute.equals(Attributes.ATTACK_DAMAGE) || attribute.equals(Attributes.ARMOR)
+                    || attribute.equals(Attributes.ARMOR_TOUGHNESS))
                 attributeScore[0] += modifier.amount();
         });
         double result = attributeScore[0] * 100.0;
         if (kind.equals("pickaxe")) {
             BlockState diamondOre = net.minecraft.world.level.block.Blocks.DIAMOND_ORE.defaultBlockState();
             result += stack.isCorrectToolForDrops(diamondOre) ? 1000 : 0;
-            result += stack.getDestroySpeed(diamondOre) * 10;
+            result += miningSpeed(stack, diamondOre) * 10;
         } else if (kind.equals("axe")) {
-            result += stack.getDestroySpeed(net.minecraft.world.level.block.Blocks.OAK_LOG.defaultBlockState()) * 10;
+            result += miningSpeed(stack, net.minecraft.world.level.block.Blocks.OAK_LOG.defaultBlockState()) * 10;
         }
+        if (kind.startsWith("armor_")) {
+            result += enchantmentLevel(stack, net.minecraft.world.item.enchantment.Enchantments.PROTECTION) * 50.0;
+            result += enchantmentLevel(stack, net.minecraft.world.item.enchantment.Enchantments.FIRE_PROTECTION) * 10.0;
+            result += enchantmentLevel(stack, net.minecraft.world.item.enchantment.Enchantments.BLAST_PROTECTION) * 10.0;
+            result += enchantmentLevel(stack, net.minecraft.world.item.enchantment.Enchantments.PROJECTILE_PROTECTION) * 10.0;
+        }
+        if (kind.equals("sword"))
+            result += enchantmentLevel(stack, net.minecraft.world.item.enchantment.Enchantments.SHARPNESS) * 50.0;
         if (stack.isDamageableItem() && stack.getMaxDamage() > 0)
             result += (double) (stack.getMaxDamage() - stack.getDamageValue()) / stack.getMaxDamage();
         return result;
+    }
+
+    private int enchantmentLevel(ItemStack stack, net.minecraft.resources.ResourceKey<net.minecraft.world.item.enchantment.Enchantment> key) {
+        for (var entry : stack.getEnchantments().entrySet()) if (entry.getKey().is(key)) return entry.getIntValue();
+        return 0;
+    }
+
+    private float miningSpeed(ItemStack stack, BlockState state) {
+        float speed = Math.max(1, stack.getDestroySpeed(state));
+        int efficiency = enchantmentLevel(stack, net.minecraft.world.item.enchantment.Enchantments.EFFICIENCY);
+        if (speed > 1 && efficiency > 0) speed += efficiency * efficiency + 1;
+        return speed;
     }
 
     private boolean retain(ItemStack stack) {
@@ -385,20 +444,22 @@ public final class BotSteve extends PathfinderMob {
             BlockPos center = blockPosition();
             var roots = new java.util.ArrayList<BlockPos>();
             for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -5, -16), center.offset(16, 5, 16))) {
-                if (!level().hasChunkAt(pos) || !level().getBlockState(pos).is(BlockTags.LOGS)) continue;
-                BlockState below = level().getBlockState(pos.below());
-                if (below.isAir() || below.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
-                        || below.is(BlockTags.DIRT)) roots.add(pos.immutable());
+                if (level().hasChunkAt(pos) && TreeSafety.isWorkable(level().getBlockState(pos))
+                        && WorkReservations.forLevel(level()).canClaim(java.util.List.of(pos), getUUID(), level().getGameTime()))
+                    roots.add(pos.immutable());
             }
             roots.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
             int rootCount = roots.size();
             int rootLimit = Math.min(48, rootCount);
             int rootStart = rootCount == 0 ? 0 : Math.floorMod(searchOffset, rootCount);
             searchOffset = rootCount == 0 ? 0 : (rootStart + rootLimit) % rootCount;
+            var inspected = new java.util.HashSet<BlockPos>();
             for (int i = 0; i < rootLimit; i++) {
                 BlockPos root = roots.get((rootStart + i) % rootCount);
+                if (inspected.contains(root)) continue;
                 var logs = TreeSafety.inspect(level(), root);
-                if (logs.isEmpty()) continue;
+                inspected.addAll(logs);
+                if (logs.isEmpty() || !WorkReservations.forLevel(level()).canClaim(logs, getUUID(), level().getGameTime())) continue;
                 logs.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
                 for (BlockPos log : logs) {
                     Path candidate = getNavigation().createPath(log, 2);
@@ -416,8 +477,17 @@ public final class BotSteve extends PathfinderMob {
                             || (!getNavigation().isDone() && !getNavigation().isStuck()))
                     && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
         }
-        @Override public void start() { elapsed = 0; duration = 0; getNavigation().moveTo(path, 1.0); }
+        private java.util.List<BlockPos> reserved = java.util.List.of();
+        @Override public void start() {
+            elapsed = 0; duration = 0;
+            reserved = TreeSafety.inspect(level(), target);
+            if (reserved.isEmpty() || !WorkReservations.forLevel(level()).claim(reserved, getUUID(), level().getGameTime())) {
+                reserved = java.util.List.of(); target = null; return;
+            }
+            getNavigation().moveTo(path, 1.0);
+        }
         @Override public void tick() {
+            if (target != null && !WorkReservations.forLevel(level()).claim(reserved, getUUID(), level().getGameTime())) { target = null; return; }
             if (target == null || distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) > 9.0) return;
             getNavigation().stop();
             getLookControl().setLookAt(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5);
@@ -428,7 +498,7 @@ public final class BotSteve extends PathfinderMob {
                     ItemStack remaining = ContainerInsertion.insert(inventory, getMainHandItem());
                     setItemSlot(EquipmentSlot.MAINHAND, remaining);
                 }
-                float speed = Math.max(1, getMainHandItem().getDestroySpeed(expected));
+                float speed = miningSpeed(getMainHandItem(), expected);
                 duration = Math.max(5, Math.min(300, (int) Math.ceil(expected.getDestroySpeed(level(), target) * 30 / speed)));
             }
             if (++elapsed % 5 == 0) swingForAttack(InteractionHand.MAIN_HAND);
@@ -438,7 +508,7 @@ public final class BotSteve extends PathfinderMob {
                 tree.sort(java.util.Comparator.<BlockPos>comparingInt(pos -> pos.getY()).reversed());
                 for (BlockPos log : tree) {
                     BlockState state = server.getBlockState(log);
-                    if (!state.is(BlockTags.LOGS) || state.getDestroySpeed(server, log) < 0) continue;
+                    if (!reserved.contains(log) || !TreeSafety.isWorkable(state) || state.getDestroySpeed(server, log) < 0) continue;
                     if (breakWithHeldTool(server, log, state) && !getMainHandItem().isEmpty()
                             && getMainHandItem().isDamageableItem())
                         getMainHandItem().hurtAndBreak(1, BotSteve.this, EquipmentSlot.MAINHAND);
@@ -450,6 +520,7 @@ public final class BotSteve extends PathfinderMob {
         }
         @Override public void stop() {
             if (target != null) level().destroyBlockProgress(getId(), target, -1);
+            WorkReservations.forLevel(level()).release(reserved, getUUID()); reserved = java.util.List.of();
             getNavigation().stop(); target = null; path = null; expected = null;
         }
     }
@@ -475,7 +546,7 @@ public final class BotSteve extends PathfinderMob {
     }
 
     private boolean breakWithHeldTool(ServerLevel level, BlockPos pos, BlockState expected) {
-        if (!level.mayInteract(this, pos) || !level.getBlockState(pos).equals(expected)) return false;
+        if (TreeSafety.isProtected(expected) || !level.mayInteract(this, pos) || !level.getBlockState(pos).equals(expected)) return false;
         var blockEntity = expected.hasBlockEntity() ? level.getBlockEntity(pos) : null;
         ItemStack tool = getMainHandItem().copy();
         if (!level.destroyBlock(pos, false, this)) return false;
@@ -500,7 +571,8 @@ public final class BotSteve extends PathfinderMob {
             for (BlockPos pos : BlockPos.betweenClosed(center.offset(-16, -5, -16), center.offset(16, 5, 16))) {
                 if (!level().hasChunkAt(pos)) continue;
                 BlockState state = level().getBlockState(pos);
-                if (state.is(BlockTags.ORES) && state.getDestroySpeed(level(), pos) >= 0 && pickaxeFor(state) != -1)
+                if (state.is(BlockTags.ORES) && !TreeSafety.isProtected(state) && state.getDestroySpeed(level(), pos) >= 0
+                        && pickaxeFor(state) != -1 && WorkReservations.forLevel(level()).canClaim(java.util.List.of(pos), getUUID(), level().getGameTime()))
                     candidates.add(pos.immutable());
             }
             candidates.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
@@ -524,14 +596,23 @@ public final class BotSteve extends PathfinderMob {
                             || (!getNavigation().isDone() && !getNavigation().isStuck()))
                     && distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) < 24 * 24;
         }
-        @Override public void start() { elapsed = 0; duration = 0; getNavigation().moveTo(path, 1.0); }
+        private java.util.List<BlockPos> reserved = java.util.List.of();
+        @Override public void start() {
+            elapsed = 0; duration = 0;
+            reserved = java.util.List.of(target);
+            if (!WorkReservations.forLevel(level()).claim(reserved, getUUID(), level().getGameTime())) {
+                reserved = java.util.List.of(); target = null; return;
+            }
+            getNavigation().moveTo(path, 1.0);
+        }
         @Override public void tick() {
+            if (target != null && !WorkReservations.forLevel(level()).claim(reserved, getUUID(), level().getGameTime())) { target = null; return; }
             if (target == null || distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5) > 9.0) return;
             getNavigation().stop();
             getLookControl().setLookAt(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5);
             if (duration == 0) {
                 if (!equipFromInventory(pickaxeFor(expected))) { target = null; return; }
-                float speed = Math.max(1, getMainHandItem().getDestroySpeed(expected));
+                float speed = miningSpeed(getMainHandItem(), expected);
                 duration = Math.max(5, Math.min(300, (int) Math.ceil(expected.getDestroySpeed(level(), target) * 30 / speed)));
             }
             if (++elapsed % 5 == 0) swingForAttack(InteractionHand.MAIN_HAND);
@@ -547,6 +628,7 @@ public final class BotSteve extends PathfinderMob {
         }
         @Override public void stop() {
             if (target != null) level().destroyBlockProgress(getId(), target, -1);
+            WorkReservations.forLevel(level()).release(reserved, getUUID()); reserved = java.util.List.of();
             getNavigation().stop(); target = null; path = null; expected = null;
         }
     }
@@ -786,6 +868,6 @@ public final class BotSteve extends PathfinderMob {
             }
         }
         @Override public void start() { setSprinting(true); }
-        @Override public void stop() { getNavigation().stop(); setSprinting(false); cooldown = 0; }
+        @Override public void stop() { getNavigation().stop(); cooldown = 0; }
     }
 }
