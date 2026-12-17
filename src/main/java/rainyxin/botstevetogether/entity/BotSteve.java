@@ -292,7 +292,7 @@ public final class BotSteve extends PathfinderMob {
             if (active == collect && collect.item != null) chosen = collect.path = getNavigation().createPath(collect.item, 1);
             else if (active == deposit && deposit.target != null) chosen = deposit.path = getNavigation().createPath(deposit.target, 1);
             else if (active == deliver && owner() != null) chosen = deliver.path = getNavigation().createPath(owner(), 1);
-            else if (active == chop && chop.target != null) chosen = chop.path = getNavigation().createPath(chop.target, 2);
+            else if (active == chop && chop.target != null) chosen = chop.path = getNavigation().createPath(chop.target, 1);
             else if (active == mine && mine.target != null) chosen = mine.path = getNavigation().createPath(mine.target, 2);
             if (chosen == null || !chosen.canReach()) { active = null; return; }
             active.start();
@@ -459,6 +459,13 @@ public final class BotSteve extends PathfinderMob {
         return bestSlot;
     }
 
+    private boolean hasPickaxe() {
+        if (getMainHandItem().is(ItemTags.PICKAXES)) return true;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++)
+            if (inventory.getItem(slot).is(ItemTags.PICKAXES)) return true;
+        return false;
+    }
+
     private int axeSlot() {
         int bestSlot = getMainHandItem().is(ItemTags.AXES) ? -2 : -1;
         double best = bestSlot == -2 ? equipmentScore(getMainHandItem(), "axe") : Double.NEGATIVE_INFINITY;
@@ -476,14 +483,17 @@ public final class BotSteve extends PathfinderMob {
         private BlockPos target;
         private BlockState expected;
         private Path path;
-        private int scanCooldown;
         private int elapsed;
         private int duration;
         private int searchOffset;
+        private long nextScan = -1;
         ChopTreeGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
         @Override public boolean canUse() {
-            if (role != Role.WORKER || --scanCooldown > 0) return false;
-            scanCooldown = 20 + getRandom().nextInt(20);
+            if (role != Role.WORKER) return false;
+            long now = level().getGameTime();
+            if (nextScan < 0) nextScan = now + getRandom().nextInt(40);
+            if (now < nextScan) return false;
+            nextScan = now + 60 + getRandom().nextInt(40);
             BlockPos center = blockPosition();
             var roots = new java.util.ArrayList<BlockPos>();
             for (BlockPos pos : BlockPos.betweenClosed(center.offset(-20, -6, -20), center.offset(20, 6, 20))) {
@@ -504,8 +514,8 @@ public final class BotSteve extends PathfinderMob {
                 inspected.addAll(logs);
                 if (logs.isEmpty() || !WorkReservations.forLevel(level()).canClaim(logs, getUUID(), level().getGameTime())) continue;
                 logs.sort(java.util.Comparator.comparingDouble(pos -> pos.distSqr(center)));
-                for (BlockPos log : logs) {
-                    Path candidate = getNavigation().createPath(log, 2);
+                for (BlockPos log : logs.subList(0, Math.min(8, logs.size()))) {
+                    Path candidate = getNavigation().createPath(log, 1);
                     if (candidate != null && candidate.canReach()) {
                         target = log; expected = level().getBlockState(log); path = candidate; return true;
                     }
@@ -557,7 +567,7 @@ public final class BotSteve extends PathfinderMob {
                         getMainHandItem().hurtAndBreak(1, BotSteve.this, EquipmentSlot.MAINHAND);
                 }
                 level().destroyBlockProgress(getId(), target, -1);
-                scanCooldown = 0;
+                nextScan = level().getGameTime() + 5;
                 target = null;
             }
         }
@@ -607,7 +617,7 @@ public final class BotSteve extends PathfinderMob {
         private int searchOffset;
         MineOreGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
         @Override public boolean canUse() {
-            if (role != Role.WORKER || --scanCooldown > 0) return false;
+            if (role != Role.WORKER || !hasPickaxe() || --scanCooldown > 0) return false;
             scanCooldown = 20 + getRandom().nextInt(20);
             var candidates = new java.util.ArrayList<BlockPos>();
             BlockPos center = blockPosition();
